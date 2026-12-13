@@ -132,7 +132,7 @@ const vectors = [
       payer: "eip155:8453:0xA0b8991216c7f43F7F7cC0C6D2f3aBc3D2b6a111",
       payee: "eip155:8453:0xF977814e90dA44bFA03b6295A0616a897441aceC",
       nonce: 7, expiry: 1789730000,
-      memo: "hello"  // unknown field
+      memo: "pay for api call"  // unknown field
     },
     expect: { result: "reject", reason: "unknown field" }
   },
@@ -177,11 +177,11 @@ for (const v of vectors) {
       console.log(`FAIL  ${v.name}: expected rejection but got hash`);
       failed++;
     } catch (e) {
-      if (e instanceof IntentError) {
+      if (e instanceof IntentError && e.message.includes(v.expect.reason)) {
         console.log(`PASS  ${v.name} → rejected (${e.message})`);
         passed++;
       } else {
-        console.log(`FAIL  ${v.name}: unexpected error type: ${e.message}`);
+        console.log(`FAIL  ${v.name}: expected IntentError containing "${v.expect.reason}", got ${e}`);
         failed++;
       }
     }

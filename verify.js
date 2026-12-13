@@ -1,18 +1,11 @@
-// Provider-neutral `intent_hash` verifier for x402 pre-settle intent clearance.
-// Byte-for-byte compatible with Shxnque/x402-intent-hash-vectors verify.py / verify.mjs
-// Source: https://github.com/x402-foundation/x402/issues/3506
-// Zero external deps. Deterministic.
-
+// Provider-neutral intent_hash verifier for the flat v1 payment-intent profile.
 import { createHash } from "node:crypto";
+import { types } from "node:util";
 
-const SCHEMA_VERSION = "1";
-
-// ---- field grammar (validated BEFORE hashing; invalid intent => no hash) ----
 const CAIP2 = /^[-a-z0-9]{3,8}:[-_a-zA-Z0-9]{1,32}$/;
 const CAIP10 = /^[-a-z0-9]{3,8}:[-_a-zA-Z0-9]{1,32}:[-.%a-zA-Z0-9]{1,128}$/;
 const CAIP19 = /^[-a-z0-9]{3,8}:[-_a-zA-Z0-9]{1,32}\/[-a-z0-9]{3,8}:[-.%a-zA-Z0-9]{1,128}$/;
-
-const REQUIRED = ["schema_version", "chain", "asset", "amount", "payer", "payee", "nonce", "expiry"];
+const FIELDS = ["schema_version", "chain", "asset", "amount", "payer", "payee", "nonce", "expiry"].sort();
 
 export class IntentError extends Error {
   constructor(msg) {
@@ -21,98 +14,79 @@ export class IntentError extends Error {
   }
 }
 
-// ---- JCS (RFC 8785) profile for our value space ----
-// Object keys sorted by Unicode code point; no insignificant whitespace;
-// integers emitted without exponent. Floats are rejected upstream.
+function snapshot(intent) {
+  // Reject proxies before any inspection that could run a trap or throw on revocation.
+  if (intent === null || typeof intent !== "object" || types.isProxy(intent) || Array.isArray(intent)) {
+    throw new IntentError("intent must be a plain record");
+  }
+  const proto = Object.getPrototypeOf(intent);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new IntentError("intent must be a plain record");
+  }
 
-function canonicalize(v) {
-  if (v === null || v === undefined) {
-    return JSON.stringify(v);
+  // Never invoke getters or read the caller's record again during serialization.
+  const x = Object.create(null);
+  for (const key of FIELDS) {
+    const d = Object.getOwnPropertyDescriptor(intent, key);
+    if (!d) throw new IntentError(`missing required field: ${key}`);
+    if (!d.enumerable || !Object.hasOwn(d, "value")) {
+      throw new IntentError(`${key} must be an enumerable data property`);
+    }
+    x[key] = d.value;
   }
-  if (Array.isArray(v)) {
-    return "[" + v.map(canonicalize).join(",") + "]";
+  // All required names are present, so any additional key (including a symbol) is invalid.
+  if (Reflect.ownKeys(intent).length !== FIELDS.length) {
+    throw new IntentError("unknown field not permitted");
   }
-  if (typeof v === "object") {
-    const keys = Object.keys(v).sort((a, b) => {
-      if (a < b) return -1;
-      if (a > b) return 1;
-      return 0;
-    });
-    return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonicalize(v[k])).join(",") + "}";
-  }
-  if (typeof v === "string") {
-    return JSON.stringify(v);
-  }
-  if (typeof v === "number" && Number.isInteger(v)) {
-    // RFC 8785: integers serialised as decimal with no exponent/trailing dot
-    return v.toString();
-  }
-  if (typeof v === "boolean") {
-    return v ? "true" : "false";
-  }
-  return JSON.stringify(v);
+  return x;
 }
 
-const isInt = (n) => typeof n === "number" && Number.isInteger(n);
-
-export function validateIntent(x) {
-  // Check required fields
-  for (const f of REQUIRED) {
-    if (!(f in x)) throw new IntentError(`missing required field: ${f}`);
-  }
-  // Reject unknown fields
-  for (const k of Object.keys(x)) {
-    if (!REQUIRED.includes(k)) throw new IntentError(`unknown field not permitted: ${k}`);
-  }
-  // schema_version
-  if (x.schema_version !== SCHEMA_VERSION) {
+function validatedSnapshot(intent) {
+  const x = snapshot(intent);
+  if (x.schema_version !== "1") {
     throw new IntentError("schema_version must be '1'");
   }
-  // amount MUST be integer minor-units. Reject bool, float, decimal-string.
-  if (typeof x.amount === "boolean" || !isInt(x.amount)) {
-    throw new IntentError("amount must be integer minor-units; no floats/strings/decimals");
+  if (!Number.isSafeInteger(x.amount)) {
+    throw new IntentError("amount must be integer minor-units in the safe integer range");
   }
   if (x.amount <= 0) {
-    throw new IntentError("amount must be a positive integer of minor-units");
+    throw new IntentError("amount must be positive");
   }
-  // nonce
-  if (typeof x.nonce === "boolean" || !isInt(x.nonce) || x.nonce < 0) {
-    throw new IntentError("nonce must be a non-negative integer");
+  if (!Number.isSafeInteger(x.nonce) || x.nonce < 0) {
+    throw new IntentError("nonce must be a non-negative safe integer");
   }
-  // expiry
-  if (typeof x.expiry === "boolean" || !isInt(x.expiry) || x.expiry <= 0) {
-    throw new IntentError("expiry must be a positive unix-seconds integer");
+  if (!Number.isSafeInteger(x.expiry) || x.expiry <= 0) {
+    throw new IntentError("expiry must be a positive safe integer in Unix seconds");
   }
-  // CAIP format checks
-  if (!CAIP2.test(String(x.chain))) {
+  if (typeof x.chain !== "string" || !CAIP2.test(x.chain)) {
     throw new IntentError("chain must be a CAIP-2 id (e.g. eip155:8453)");
   }
-  if (!CAIP19.test(String(x.asset))) {
-    throw new IntentError("asset must be a CAIP-19 id");
+  if (typeof x.asset !== "string" || !CAIP19.test(x.asset)) {
+    throw new IntentError("asset must be a CAIP-19 asset type");
   }
-  if (!CAIP10.test(String(x.payer))) {
+  if (typeof x.payer !== "string" || !CAIP10.test(x.payer)) {
     throw new IntentError("payer must be a CAIP-10 account id");
   }
-  if (!CAIP10.test(String(x.payee))) {
+  if (typeof x.payee !== "string" || !CAIP10.test(x.payee)) {
     throw new IntentError("payee must be a CAIP-10 account id");
   }
-  // Asset chain-namespace must equal declared chain (no cross-chain smuggling)
-  if (String(x.asset).split("/", 1)[0] !== String(x.chain)) {
+  if (x.asset.split("/", 1)[0] !== x.chain) {
     throw new IntentError("asset CAIP-19 chain component must equal the declared CAIP-2 chain");
   }
+  return x;
+}
+
+export function validateIntent(intent) {
+  validatedSnapshot(intent);
 }
 
 export function computeIntentHash(intent) {
-  validateIntent(intent);
-  const canonical = canonicalize(intent);
+  // Flat profile: sorted, non-index ASCII keys and only strings or safe integers.
+  // The null-prototype snapshot cannot inherit a toJSON method.
+  const canonical = JSON.stringify(validatedSnapshot(intent));
   return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 
-/**
- * Verify that the intent produces the expected intent_hash.
- * Returns { valid: boolean, computedHash: string }.
- * If the intent is invalid (IntentError), returns { valid: false, computedHash: null, error: string }.
- */
 export function verify(intent, expectedHash) {
   try {
     const computedHash = computeIntentHash(intent);

@@ -4,9 +4,13 @@
   "type": "module",
   "description": "Provider-neutral intent_hash verifier for x402 pre-settle clearance",
   "main": "verify.js",
+  "scripts": {
+    "test": "node run-vectors.js && node --test boundaries.test.js"
+  },
   "files": [
     "verify.js",
     "run-vectors.js",
+    "boundaries.test.js",
     "README.md"
   ],
   "private": true
